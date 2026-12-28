@@ -1,0 +1,20 @@
+# Собранное и созданное инструментами.
+.dart_tool/
+.flutter-plugins-dependencies
+build/
+coverage/
+*.log
+
+# macOS
+.DS_Store
+macos/Flutter/ephemeral/
+macos/Pods/
+xcuserdata/
+
+# Личные настройки редакторов
+.idea/
+.vscode/
+*.iml
+
+# Flutter и пакеты, которые скачивает install.sh.
+/.sdk/
