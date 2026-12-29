@@ -4,7 +4,6 @@ import 'offline.dart';
 import 'dart:convert';
 import 'dart:ui' show AppExitResponse;
 
-import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,6 +43,8 @@ class DriveScreen extends StatefulWidget {
     required this.onRevoked,
     this.login,
     this.hint,
+    this.serverAddress,
+    this.onSwitchServer,
   });
 
   final CloudClient client;
@@ -53,6 +54,8 @@ class DriveScreen extends StatefulWidget {
 
   /// Сообщение, с которым экран открывается.
   final String? hint;
+  final String? serverAddress;
+  final Future<void> Function()? onSwitchServer;
   final FilesBridge files;
   final CloudListing initial;
   final String org;
@@ -395,6 +398,17 @@ class _DriveScreenState extends State<DriveScreen> {
     }
   }
 
+  Future<void> _switchServer() async {
+    final action = widget.onSwitchServer;
+    if (action != null &&
+        !_leavingSession &&
+        await _mayLeave('Сменить адрес сервера') &&
+        mounted) {
+      _leavingSession = true;
+      await action();
+    }
+  }
+
   bool _leavingSession = false;
 
   /// Верхний уровень: у сотрудника здесь только папки, свои и общие.
@@ -569,8 +583,7 @@ class _DriveScreenState extends State<DriveScreen> {
   Future<void> _open(CloudEntry entry) async {
     if (entry.isFolder) return _load(entry.segments);
     final opener = openerFor(entry.name);
-    // Окно Windows этих страниц пока не знает, там остаётся просмотр.
-    if (opener == Opener.page && defaultTargetPlatform == TargetPlatform.macOS) {
+    if (opener == Opener.page) {
       if (_app case final app?) return _openPage(app, entry);
     }
     if (opener == Opener.office) {
@@ -679,7 +692,11 @@ class _DriveScreenState extends State<DriveScreen> {
               org: widget.org,
               isQa: widget.isQa,
               login: widget.login,
+              serverAddress: widget.serverAddress,
               onDisk: () => _load(const []),
+              onSwitchServer: widget.onSwitchServer == null
+                  ? null
+                  : _switchServer,
               onLogout: _logout,
             ),
           ),
@@ -1012,12 +1029,16 @@ class _Sidebar extends StatelessWidget {
     required this.login,
     required this.onDisk,
     required this.onLogout,
+    this.serverAddress,
+    this.onSwitchServer,
   });
 
   final String org;
   final bool isQa;
   final String? login;
+  final String? serverAddress;
   final VoidCallback onDisk;
+  final VoidCallback? onSwitchServer;
   final VoidCallback onLogout;
 
   @override
@@ -1073,7 +1094,16 @@ class _Sidebar extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(color: Brand.mint, height: 1.5),
             ),
-          const SizedBox(height: 12),
+          if (onSwitchServer case final onSwitchServer?) ...[
+            const SizedBox(height: 8),
+            _item(
+              key: const ValueKey('switch-server'),
+              icon: Icons.swap_horiz,
+              text: serverAddress ?? 'Адрес сервера',
+              onTap: onSwitchServer,
+            ),
+          ],
+          const SizedBox(height: 8),
           _item(
             key: const ValueKey('logout'),
             icon: Icons.logout,

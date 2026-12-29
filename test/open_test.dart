@@ -94,7 +94,7 @@ void main() {
         expect(find.byType(AlertDialog), findsNothing);
         // После закрытия список показывает новую версию.
         expect(client.lists, 2);
-      }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+      }, variant: TargetPlatformVariant(const {TargetPlatform.macOS, TargetPlatform.windows}));
     }
 
     testWidgets('скачивание остаётся отдельной кнопкой', (tester) async {
@@ -103,7 +103,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(files.asked, ['План.md']);
       expect(calls, hasLength(1));
-    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    }, variant: TargetPlatformVariant(const {TargetPlatform.macOS, TargetPlatform.windows}));
 
     testWidgets('окно не открылось: понятная причина, список на месте', (tester) async {
       answer = () => throw PlatformException(code: 'OFFICE_START_REFUSED');
@@ -111,19 +111,12 @@ void main() {
       expect(calls, hasLength(1), reason: 'код одноразовый, повтора нет');
       expect(find.textContaining('Диск не открыл файл'), findsOneWidget);
       expect(find.text('План.md'), findsOneWidget);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
-
-    testWidgets('в Windows всё по-прежнему', (tester) async {
-      await open(tester, 'План.md');
-      expect(calls, isEmpty);
-      expect(client.pages, isEmpty);
-      expect(find.text('abc'), findsOneWidget);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+    }, variant: TargetPlatformVariant(const {TargetPlatform.macOS, TargetPlatform.windows}));
 
     testWidgets('без входа сотрудника остаётся просмотр', (tester) async {
       await open(tester, 'План.md', employee: false);
       expect(calls, isEmpty);
       expect(find.text('abc'), findsOneWidget);
-    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
+    }, variant: TargetPlatformVariant(const {TargetPlatform.macOS, TargetPlatform.windows}));
   });
 }

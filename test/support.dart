@@ -18,10 +18,20 @@ DeviceCredentials credentials() => DeviceCredentials.parse(deviceId, secret);
 String profileJson({
   String ip = '127.0.0.1',
   Object port = 18443,
+  Object? officePort,
   String host = 'p-123.example.test',
   String ca = fakePem,
   String org = 'ООО «Ромашка»',
-}) => jsonEncode({'ip': ip, 'port': port, 'host': host, 'ca': ca, 'org': org});
+  Object? addresses,
+}) => jsonEncode({
+  'ip': ip,
+  'port': port,
+  if (officePort != null) 'officePort': officePort,
+  'host': host,
+  'ca': ca,
+  'org': org,
+  if (addresses != null) 'addresses': addresses,
+});
 
 class FakeClient implements CloudClient {
   FakeClient(this.folders, {Map<String, Uint8List>? files})

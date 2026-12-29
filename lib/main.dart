@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'brand.dart';
@@ -35,7 +36,7 @@ Future<AppCredentials> _signIn(CloudProfile profile,
 String? _readEnvironment(String name) => Platform.environment[name];
 
 class _Session {
-  const _Session(this.client, this.listing, this.org, this.isQa, this.server);
+  _Session(this.client, this.listing, this.org, this.isQa, this.server);
 
   final CloudClient client;
   final CloudListing listing;
@@ -43,7 +44,7 @@ class _Session {
   final bool isQa;
 
   /// null для проверочного лаунчера.
-  final SavedServer? server;
+  SavedServer? server;
 }
 
 class PerimetrApp extends StatefulWidget {
@@ -88,6 +89,7 @@ class _PerimetrAppState extends State<PerimetrApp>
   SavedServer? _server;
   AppCredentials? _saved;
   bool _starting = true;
+  bool _editAddress = false;
   Timer? _redraw;
 
   @override
@@ -124,10 +126,17 @@ class _PerimetrAppState extends State<PerimetrApp>
       'пароль, изменились права или компьютер отключили. Войдите с паролем или '
       'обратитесь к администратору.';
 
-  Future<void> _resume() async {
-    final server = _server!;
+  Future<void> _resume() => _reconnect(_server!);
+
+  Future<void> _reconnect(SavedServer server) async {
+    final credentials = _saved;
+    if (credentials == null) return;
+    _editAddress = false;
     try {
-      await _connect(server.profile, _saved!, server: server);
+      final active = await _connect(server.profile, credentials, server: server);
+      if (!mounted) return;
+      _server = active;
+      await _store.save(active, credentials);
     } on CloudException catch (error) {
       if (error.kind != CloudErrorKind.unauthorized) rethrow;
       _saved = null;
@@ -145,15 +154,36 @@ class _PerimetrAppState extends State<PerimetrApp>
   int _screen = 0;
 
   Future<void> _password(SavedServer server, String password) async {
-    final credentials = await widget.signIn(server.profile,
-      login: server.login, password: password, device: await widget.bridge.computerName());
+    var activeProfile = server.profile;
+    final credentials = identical(widget.signIn, _signIn)
+        ? await signIn(
+            server.profile,
+            login: server.login,
+            password: password,
+            device: await widget.bridge.computerName(),
+            onAddressChanged: (next) => activeProfile = next,
+          )
+        : await widget.signIn(
+            server.profile,
+            login: server.login,
+            password: password,
+            device: await widget.bridge.computerName(),
+          );
+    if (activeProfile.ip != server.profile.ip) {
+      server = SavedServer.fromProfile(activeProfile, server.login);
+    }
     final kept = await _store.save(server, credentials);
     if (!mounted) return;
     _server = server;
+    _editAddress = false;
     // Если первый список не придёт, вход уже есть и второй пароль не нужен.
     _saved = kept ? credentials : null;
     try {
-      await _connect(server.profile, credentials, server: server);
+      final active = await _connect(server.profile, credentials, server: server);
+      if (kept && active.profile.ip != server.profile.ip) {
+        _server = active;
+        await _store.save(active, credentials);
+      }
     } on CloudException catch (error) {
       if (!kept) rethrow;
       // Вход уже получен, поэтому дальше хватит кнопки «Повторить».
@@ -194,13 +224,51 @@ class _PerimetrAppState extends State<PerimetrApp>
     );
   }
 
-  Future<void> _connect(
+  void _onLiveAddressChanged(CloudProfile nextProfile) {
+    final session = _session;
+    final current = session?.server ?? _server;
+    if (!mounted || current == null || current.profile.ip == nextProfile.ip) {
+      return;
+    }
+    final updated = SavedServer.fromProfile(nextProfile, current.login);
+    setState(() {
+      _server = updated;
+      session?.server = updated;
+    });
+    if (_saved case final credentials?) {
+      _store.save(updated, credentials).ignore();
+    }
+    const office = MethodChannel('perimetr/office');
+    office.invokeMethod<void>('reset').ignore();
+    final client = session?.client;
+    if (client is DavClient) {
+      final target = client.warmTarget;
+      if (target != null) office.invokeMethod<bool>('warm', target).ignore();
+    }
+  }
+
+  Future<SavedServer> _connect(
     CloudProfile profile,
     Credentials credentials, {
     SavedServer? server,
   }) async {
     final demo = server == null;
-    final client = widget.clientFactory(profile, credentials);
+    var activeServer = server;
+    final client = identical(widget.clientFactory, _createClient)
+        ? DavClient(
+            profile,
+            credentials,
+            onAddressChanged: (nextProfile) {
+              if (activeServer != null) {
+                activeServer = SavedServer.fromProfile(
+                  nextProfile,
+                  activeServer!.login,
+                );
+              }
+              _onLiveAddressChanged(nextProfile);
+            },
+          )
+        : widget.clientFactory(profile, credentials);
     try {
       late final CloudListing listing;
       try {
@@ -209,25 +277,27 @@ class _PerimetrAppState extends State<PerimetrApp>
         // Retry only the read-only initial listing, never a failed trust check.
         if (error.kind != CloudErrorKind.network) rethrow;
         await Future<void>.delayed(const Duration(milliseconds: 850));
-        if (!mounted) { client.close(); return; }
+        if (!mounted) { client.close(); return activeServer ?? SavedServer.fromProfile(profile, ''); }
         listing = await client.list(const []);
       }
       if (!mounted) {
         client.close();
-        return;
+        return activeServer ?? SavedServer.fromProfile(profile, '');
       }
       setState(() {
         _notice = null;
         _hint = null;
+        _editAddress = false;
         // Данные демо-профиля, включая организацию, на экран не выводятся.
         _session = _Session(
           client,
           listing,
           demo ? 'Проверочный контур' : profile.org,
           demo,
-          server,
+          activeServer,
         );
       });
+      return activeServer ?? SavedServer.fromProfile(profile, '');
     } catch (_) {
       client.close();
       rethrow;
@@ -272,6 +342,20 @@ class _PerimetrAppState extends State<PerimetrApp>
     _endSession('$detail$_ended');
   }
 
+  /// Переход к выбору другого адреса того же сервера без отзыва входа.
+  Future<void> _switchServer() async {
+    final session = _session;
+    if (session == null) return;
+    session.client.close();
+    _navigator.currentState?.popUntil((route) => route.isFirst);
+    setState(() {
+      _session = null;
+      _notice = null;
+      _editAddress = true;
+      _screen++;
+    });
+  }
+
   void _endSession([String? notice]) {
     final session = _session;
     if (session == null) return;
@@ -280,6 +364,7 @@ class _PerimetrAppState extends State<PerimetrApp>
     setState(() {
       _session = null;
       _notice = notice;
+      _editAddress = false;
       _screen++;
     });
   }
@@ -287,6 +372,7 @@ class _PerimetrAppState extends State<PerimetrApp>
   @override
   Widget build(BuildContext context) {
     final session = _session;
+    final activeProfile = session?.server?.profile;
     return MaterialApp(
       title: 'Периметр Облако',
       debugShowCheckedModeBanner: false,
@@ -304,8 +390,10 @@ class _PerimetrAppState extends State<PerimetrApp>
               bridge: widget.bridge,
               notice: _notice,
               server: _server,
+              editAddress: _editAddress,
               onSignIn: _password,
               onRetry: _saved == null ? null : _resume,
+              onReconnect: _saved == null ? null : _reconnect,
               onDemo: _hasDemo ? _connectDemo : null,
             )
           : DriveScreen(
@@ -316,6 +404,10 @@ class _PerimetrAppState extends State<PerimetrApp>
               org: session.org,
               isQa: session.isQa,
               login: session.server?.login,
+              serverAddress: activeProfile == null
+                  ? null
+                  : '${activeProfile.ip}:${activeProfile.port}',
+              onSwitchServer: session.server == null ? null : _switchServer,
               hint: _hint,
               onLogout: _logout,
               onRevoked: ([detail = '']) => _revoked(session, detail),

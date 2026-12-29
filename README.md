@@ -79,7 +79,3 @@ git pull
 ```sh
 .sdk/flutter-3.50.4/bin/flutter test
 ```
-
-## Лицензия
-
-GNU AGPL-3.0, текст в файле [LICENSE](LICENSE).

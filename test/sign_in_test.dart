@@ -266,6 +266,102 @@ void main() {
         expect(tester.takeException(), isNull);
       });
     }
+
+    testWidgets('переключение между адресами и новым connect.json с тем же CA работает без пароля', (tester) async {
+      final reachable = <String>{};
+      final connectedIps = <String>[];
+      store.saved = SavedSignIn(
+        SavedServer(
+          profileJson(
+            ip: '192.168.1.10',
+            host: '192.168.1.10',
+            addresses: ['192.168.1.10', '192.168.1.20'],
+          ),
+          'anna',
+        ),
+        AppCredentials(token, '3'),
+      );
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(1000, 700);
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(PerimetrApp(
+        key: UniqueKey(),
+        files: FakeFiles(),
+        bridge: bridge,
+        store: store,
+        readEnv: (_) => null,
+        clientFactory: (profile, credentials) {
+          used.add(credentials);
+          connectedIps.add(profile.ip);
+          final next = cloud();
+          if (!reachable.contains(profile.ip)) {
+            next.failure = const CloudException(CloudErrorKind.network, 'Нет связи');
+          }
+          client = next;
+          return next;
+        },
+        signIn: (_, {required login, required password, required device}) async {
+          asked.add((login, password, device));
+          return AppCredentials(token, '3');
+        },
+      ));
+      await tester.pumpAndSettle();
+
+      // При запуске оба старых компьютера выключены — видны адреса, пароль не просят.
+      expect(byKey('password'), findsNothing);
+      expect(byKey('address-192.168.1.20'), findsOneWidget);
+
+      // Включился второй компьютер: выбор его чипа входит сразу без пароля.
+      reachable.add('192.168.1.20');
+      await tap(tester, 'address-192.168.1.20');
+      expect(find.text('Договоры'), findsOneWidget);
+      expect(asked, isEmpty);
+      expect(store.saved!.server.profile.ip, '192.168.1.20');
+
+      // Из открытого диска переключаемся на третий компьютер по новому IP без выхода и без пароля.
+      reachable
+        ..clear()
+        ..add('192.168.1.30');
+      await tap(tester, 'switch-server');
+      expect(client.signedOut, 0);
+      expect(store.saved!.credentials, isNotNull);
+      await tester.enterText(byKey('server-ip'), '192.168.1.30');
+      await tap(tester, 'apply-address');
+      expect(find.text('Договоры'), findsOneWidget);
+      expect(asked, isEmpty);
+      expect(
+        store.saved!.server.profile.addresses,
+        ['192.168.1.30', '192.168.1.20', '192.168.1.10'],
+      );
+
+      // Выбор свежего connect.json с тем же CA и портом входит без пароля и объединяет адреса.
+      reachable
+        ..clear()
+        ..add('10.0.0.8');
+      bridge.profile = profileJson(
+        ip: '10.0.0.8',
+        host: '10.0.0.8',
+        addresses: ['10.0.0.8', '192.168.1.10'],
+      );
+      await tap(tester, 'switch-server');
+      await tap(tester, 'other-server');
+      await tap(tester, 'pick-profile');
+      expect(find.text('Договоры'), findsOneWidget);
+      expect(asked, isEmpty);
+      expect(
+        store.saved!.server.profile.addresses,
+        ['10.0.0.8', '192.168.1.10', '192.168.1.30', '192.168.1.20'],
+      );
+
+      // А connect.json с другим CA требует логин и пароль и не отправляет прежний токен.
+      const foreignCa = '-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n';
+      bridge.profile = profileJson(ip: '10.0.0.99', host: '10.0.0.99', ca: foreignCa);
+      await tap(tester, 'switch-server');
+      await tap(tester, 'other-server');
+      await tap(tester, 'pick-profile');
+      expect(byKey('password'), findsOneWidget);
+      expect(connectedIps, isNot(contains('10.0.0.99')));
+    });
   });
 
   group('Хранилище', () {
@@ -312,6 +408,28 @@ void main() {
       final saved = (await store.load())!;
       expect(saved.server.profile.ip, '10.0.0.66');
       expect(saved.credentials, isNull);
+    });
+
+    test('сохраняет переключённый адрес с тем же CA, но отвергает подмену на диске', () async {
+      final initial = SavedServer(
+        profileJson(
+          ip: '192.168.1.10',
+          host: '192.168.1.10',
+          addresses: ['192.168.1.10', '192.168.1.20'],
+        ),
+        'anna',
+      );
+      await store.save(initial, AppCredentials(token, '3'));
+      final switched = initial.withAddress('192.168.1.20');
+      expect(await store.save(switched, AppCredentials(token, '3')), isTrue);
+      final loaded = (await store.load())!;
+      expect(loaded.credentials?.token, token);
+      expect(loaded.server.profile.ip, '192.168.1.20');
+      expect(loaded.server.profile.addresses, ['192.168.1.20', '192.168.1.10']);
+
+      final file = folder.listSync(recursive: true).whereType<File>().single;
+      file.writeAsStringSync(file.readAsStringSync().replaceAll('192.168.1.20', '10.0.0.66'));
+      expect((await store.load())!.credentials, isNull);
     });
 
     test('потерянный доступ, выход и повреждённый файл', () async {
@@ -429,6 +547,75 @@ void main() {
         context: SecurityContext(withTrustedRoots: false)),
         fails(CloudErrorKind.certificate, 'не отправлены'));
       expect(seen, isEmpty);
+    });
+
+    test('автоматически переходит на живой адрес из списка с тем же CA и не обходит чужой сертификат', () async {
+      String? offlineIp;
+      for (final iface in await NetworkInterface.list(type: InternetAddressType.IPv4)) {
+        for (final addr in iface.addresses) {
+          if (!addr.isLoopback && CloudProfile.isAllowedAddress(addr.address)) {
+            offlineIp = addr.address;
+            break;
+          }
+        }
+        if (offlineIp != null) break;
+      }
+      offlineIp ??= '10.255.255.1';
+
+      final multi = CloudProfile.parse(profileJson(
+        ip: offlineIp,
+        host: offlineIp,
+        port: server.port,
+        ca: testCertificate,
+        addresses: [offlineIp, '127.0.0.1'],
+      ));
+      final switched = <CloudProfile>[];
+      reply = {'token': token, 'account': '3'};
+      final creds = await signIn(
+        multi,
+        login: 'anna',
+        password: 'пароль',
+        device: 'Mac',
+        onAddressChanged: switched.add,
+      );
+      expect(creds.token, token);
+      expect(switched.single.ip, '127.0.0.1');
+      expect(switched.single.addresses, ['127.0.0.1', offlineIp]);
+      expect(seen.single.$4, 'https://127.0.0.1:${server.port}');
+
+      seen.clear();
+      switched.clear();
+      final client = DavClient(multi, creds, onAddressChanged: switched.add);
+      addTearDown(client.close);
+      await client.check();
+      expect(client.profile.ip, '127.0.0.1');
+      expect(switched.single.ip, '127.0.0.1');
+      reply = <String, Object>{};
+      await client.signOut();
+      expect(seen.last.$4, 'https://127.0.0.1:${server.port}');
+
+      // Чужой сертификат на первом адресе останавливает соединение сразу, без обхода.
+      seen.clear();
+      switched.clear();
+      final untrusted = CloudProfile.parse(profileJson(
+        ip: '127.0.0.1',
+        host: '127.0.0.1',
+        port: server.port,
+        addresses: ['127.0.0.1', offlineIp],
+      ));
+      await expectLater(
+        signIn(
+          untrusted,
+          login: 'anna',
+          password: 'пароль',
+          device: 'Mac',
+          context: SecurityContext(withTrustedRoots: false),
+          onAddressChanged: switched.add,
+        ),
+        fails(CloudErrorKind.certificate, 'не отправлены'),
+      );
+      expect(seen, isEmpty);
+      expect(switched, isEmpty);
     });
 
     test('папки на диске переживают новый вход, но не смешивают людей и серверы', () {

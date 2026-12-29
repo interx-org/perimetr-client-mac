@@ -45,7 +45,15 @@ class ProfileException implements Exception {
 }
 
 class CloudProfile {
-  const CloudProfile._(this.ip, this.port, this.host, this.ca, this.org, this.officePort);
+  const CloudProfile._(
+    this.ip,
+    this.port,
+    this.host,
+    this.ca,
+    this.org,
+    this.officePort,
+    this.addresses,
+  );
 
   factory CloudProfile.parse(String text) {
     if (text.trim().isEmpty) {
@@ -96,7 +104,36 @@ class CloudProfile {
     if (office != null && (office is! int || office < 1024 || office > 65535 || office == port)) {
       throw const ProfileException('Неверный порт редактора.');
     }
-    return CloudProfile._(ip, port, host, ca, org.trim(), office as int?);
+    final rawAddresses = json['addresses'];
+    final seen = <String>{ip};
+    final addresses = <String>[ip];
+    if (rawAddresses != null) {
+      if (rawAddresses is! List || rawAddresses.isEmpty) {
+        throw const ProfileException(
+          'Поле addresses: нужны частные IPv4-адреса или 127.0.0.1.',
+        );
+      }
+      for (final entry in rawAddresses) {
+        if (entry is! String || !_isAllowedAddress(entry)) {
+          throw const ProfileException(
+            'Поле addresses: нужны частные IPv4-адреса или 127.0.0.1.',
+          );
+        }
+        if (seen.add(entry)) addresses.add(entry);
+      }
+      if (addresses.length > 16) {
+        throw const ProfileException('Поле addresses: слишком много адресов.');
+      }
+    }
+    return CloudProfile._(
+      ip,
+      port,
+      host,
+      ca,
+      org.trim(),
+      office as int?,
+      List.unmodifiable(addresses),
+    );
   }
 
   final String ip;
@@ -105,8 +142,78 @@ class CloudProfile {
   final int? officePort;
   final String ca;
   final String org;
+  final List<String> addresses;
 
   bool get isLoopback => ip == '127.0.0.1';
+
+  String get _cleanCa => ca.replaceAll(RegExp(r'\s'), '');
+
+  static bool isAllowedAddress(String ip) => _isAllowedAddress(ip);
+
+  /// Тот же центр сертификации и порт: компьютеры работают с одними данными по очереди.
+  bool sameAuthority(CloudProfile other) =>
+      _cleanCa == other._cleanCa &&
+      port == other.port &&
+      (officePort == null ||
+          other.officePort == null ||
+          officePort == other.officePort) &&
+      ((host == ip && other.host == other.ip) || host == other.host);
+
+  /// Переключает основной адрес на [nextIp], сохраняя остальные известные адреса.
+  CloudProfile withAddress(String nextIp) {
+    final target = nextIp.trim();
+    if (!_isAllowedAddress(target)) {
+      throw const ProfileException(
+        'Поле ip: нужен частный IPv4-адрес или 127.0.0.1.',
+      );
+    }
+    final merged = <String>[
+      target,
+      for (final item in addresses)
+        if (item != target) item,
+    ];
+    if (merged.length > 16) merged.removeRange(16, merged.length);
+    return CloudProfile._(
+      target,
+      port,
+      host == ip ? target : host,
+      ca,
+      org,
+      officePort,
+      List.unmodifiable(merged),
+    );
+  }
+
+  /// Объединяет известные адреса двух профилей одного и того же сервера.
+  CloudProfile mergeAddresses(CloudProfile other) {
+    if (!sameAuthority(other)) {
+      throw const ProfileException('Профиль относится к другому серверу.');
+    }
+    final seen = <String>{ip};
+    final merged = <String>[ip];
+    for (final item in [...addresses, ...other.addresses]) {
+      if (seen.add(item) && merged.length < 16) merged.add(item);
+    }
+    return CloudProfile._(
+      ip,
+      port,
+      host,
+      ca,
+      org,
+      officePort ?? other.officePort,
+      List.unmodifiable(merged),
+    );
+  }
+
+  String toJsonString() => jsonEncode({
+    'ip': ip,
+    'port': port,
+    'host': host,
+    if (officePort != null) 'officePort': officePort,
+    'ca': ca,
+    'org': org,
+    if (addresses.length > 1) 'addresses': addresses,
+  });
 
   static bool _isAllowedAddress(String ip) {
     if (ip == '127.0.0.1') return true;
@@ -668,8 +775,14 @@ abstract interface class AppSession implements CloudClient {
 /// Меняет пароль на вход этого компьютера. Пароль нигде не сохраняется.
 Future<AppCredentials> signIn(CloudProfile profile,
     {required String login, required String password, required String device,
-    SecurityContext? context}) async {
-  final client = DavClient._(profile, null, context: context);
+    SecurityContext? context,
+    void Function(CloudProfile)? onAddressChanged}) async {
+  final client = DavClient._(
+    profile,
+    null,
+    context: context,
+    onAddressChanged: onAddressChanged,
+  );
   try {
     return await client._login(login, password, device);
   } finally {
@@ -711,14 +824,23 @@ class DavClient implements OfflineRemote, AppSession {
     Credentials credentials, {
     SecurityContext? context,
     Duration stall = _stall,
-  }) : this._(profile, credentials, context: context, stall: stall);
+    void Function(CloudProfile)? onAddressChanged,
+  }) : this._(
+         profile,
+         credentials,
+         context: context,
+         stall: stall,
+         onAddressChanged: onAddressChanged,
+       );
 
   DavClient._(
     this._profile,
     Credentials? credentials, {
     SecurityContext? context,
     this.stall = _stall,
+    void Function(CloudProfile)? onAddressChanged,
   }) : _context = context ?? _profile.createSecurityContext(),
+       _onAddressChanged = onAddressChanged,
        signedIn = credentials is AppCredentials,
        offlineScope = _scope(_profile, credentials),
        _officeSession = credentials is DeviceCredentials ? credentials.officeSession : null,
@@ -735,6 +857,9 @@ class DavClient implements OfflineRemote, AppSession {
       ..findProxy = ((_) => 'DIRECT')
       ..connectionFactory = _connect;
   }
+
+  /// Актуальный профиль подключения (обновляется при переходе на другой адрес из списка).
+  CloudProfile get profile => _profile;
 
   /// Сколько сеть может стоять во время передачи файла.
   final Duration stall;
@@ -817,14 +942,25 @@ class DavClient implements OfflineRemote, AppSession {
     return tag;
   }
 
-  final CloudProfile _profile;
+  CloudProfile _profile;
   final SecurityContext _context;
+  final void Function(CloudProfile)? _onAddressChanged;
   final HttpClient _http = HttpClient();
   String? _authorization;
   OfficeSession? _officeSession;
 
   /// Документы и история доступны только сотруднику, не паре сетевого диска.
   bool get _employee => signedIn || _officeSession != null;
+
+  void _activate(CloudProfile candidate, X509Certificate? cert) {
+    if (candidate.ip != _profile.ip) {
+      _profile = candidate;
+      _verifiedLeaf = cert == null ? null : base64Encode(cert.der);
+      _onAddressChanged?.call(_profile);
+    } else if (cert != null && _verifiedLeaf == null) {
+      _verifiedLeaf = base64Encode(cert.der);
+    }
+  }
 
   /// При заданной connectionFactory HttpClient сам TLS не включает, поэтому
   /// фабрика обязана вернуть уже проверенный SecureSocket.
@@ -833,26 +969,30 @@ class DavClient implements OfflineRemote, AppSession {
     String? proxyHost,
     int? proxyPort,
   ) async {
+    final targetIp = (Zone.current[#_targetIp] as String?) ?? _profile.ip;
+    final targetHost = _profile.host == _profile.ip ? targetIp : _profile.host;
     if (url.scheme != 'https' ||
-        url.host != _profile.host ||
+        url.host != targetHost ||
         url.port != _profile.port ||
-        proxyHost != null) {
+        proxyHost != null ||
+        !_profile.addresses.contains(targetIp)) {
       throw _protocolError;
     }
-    if (_profile.ip == _profile.host) {
+    if (targetIp == targetHost) {
       return SecureSocket.startConnect(
-        InternetAddress(_profile.ip, type: InternetAddressType.IPv4),
-        _profile.port, context: _context,
+        InternetAddress(targetIp, type: InternetAddressType.IPv4),
+        _profile.port,
+        context: _context,
       );
     }
     final task = await Socket.startConnect(
-      InternetAddress(_profile.ip, type: InternetAddressType.IPv4),
+      InternetAddress(targetIp, type: InternetAddressType.IPv4),
       _profile.port,
     );
     Socket? raw;
     Future<Socket> secure() async {
       raw = await task.socket;
-      return SecureSocket.secure(raw!, host: _profile.host, context: _context);
+      return SecureSocket.secure(raw!, host: targetHost, context: _context);
     }
 
     return ConnectionTask.fromSocket<Socket>(secure(), () {
@@ -860,6 +1000,57 @@ class DavClient implements OfflineRemote, AppSession {
       raw?.destroy();
     });
   }
+
+  /// Перебирает известные адреса с тем же CA только при недоступности узла.
+  /// Ошибки проверки сертификата и HTTP-отказы никогда не обходятся.
+  Future<(HttpClientRequest, CloudProfile)> _openWithFailover(
+    String method,
+    Uri uri, {
+    required bool Function() aborted,
+  }) async {
+    final snapshot = _profile;
+    final candidates = snapshot.addresses;
+    for (var i = 0; i < candidates.length; i++) {
+      final candidate = i == 0 ? snapshot : snapshot.withAddress(candidates[i]);
+      final targetUri = uri.replace(host: candidate.host);
+      final hasMore = i + 1 < candidates.length;
+      try {
+        final future = runZoned(
+          () => _http.openUrl(method, targetUri),
+          zoneValues: {#_targetIp: candidate.ip},
+        );
+        var timedOut = false;
+        if (hasMore) {
+          future.then((lateReq) {
+            if (timedOut) {
+              lateReq.done.ignore();
+              lateReq.abort();
+            }
+          }, onError: (Object _) {});
+        }
+        final req = hasMore
+            ? await future.timeout(
+                const Duration(seconds: 3),
+                onTimeout: () {
+                  timedOut = true;
+                  throw TimeoutException('connect');
+                },
+              )
+            : await future;
+        return (req, candidate);
+      } catch (error) {
+        if (aborted() || !hasMore || !_isReachabilityFailure(error)) rethrow;
+      }
+    }
+    throw _networkError;
+  }
+
+  static bool _isReachabilityFailure(Object error) => switch (error) {
+    SocketException() || HttpException() || TimeoutException() => true,
+    TlsException() =>
+      error.toString().toUpperCase().contains('CONNECTION TERMINATED'),
+    _ => false,
+  };
 
   @override
   Future<CloudListing> list(List<String> folder) async {
@@ -1013,17 +1204,29 @@ class DavClient implements OfflineRemote, AppSession {
     }
 
     Future<void> run() async {
-      final req = request = await _http.openUrl(method, uri);
+      final (req, candidate) = await _openWithFailover(
+        method,
+        uri,
+        aborted: () => stop.isCompleted,
+      );
+      request = req;
       connected = true;
       req.done.ignore();
       if (stop.isCompleted) return req.abort();
       req.followRedirects = false;
       headers.forEach(req.headers.set);
+      if (headers.containsKey('Origin')) {
+        req.headers.set(
+          'Origin',
+          Uri(scheme: 'https', host: candidate.host, port: candidate.port).origin,
+        );
+      }
       req.headers.set(HttpHeaders.authorizationHeader, authorization);
       req.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
       if (method != 'GET') req.contentLength = length;
       if (body != null) await req.addStream(outgoing());
       final response = await req.close();
+      _activate(candidate, response.certificate);
       quiet.reset();
       final parts = reader = StreamIterator<List<int>>(response);
       if (!expected.contains(response.statusCode)) {
@@ -1080,12 +1283,12 @@ class DavClient implements OfflineRemote, AppSession {
     }
     final tag = RegExp(r'^"([0-9a-f]{32})-([1-9][0-9]{0,9})"$').firstMatch(entry.etag ?? '');
     if (tag == null || entry.isFolder || !_windowed) throw _protocolError;
-    final home = _home;
     await _send('HEAD', davUri(_profile, entry.segments), expected:200,
       headers:{'If-Match':entry.etag!}, check:(response){
         if (response.headers.value('etag') != entry.etag) throw const CloudException(CloudErrorKind.exists, 'Версия документа изменилась. Обновите папку.');
       });
     final (_, leaf, bytes) = await _grant('docs', {'id': tag[1]!, 'expected': int.parse(tag[2]!)});
+    final home = _home;
     if(signedIn) return parseAppLaunch(home,entry.name,leaf,bytes);
     return parseOfficeLaunch(home,entry.name,leaf,utf8.decode(bytes,allowMalformed:true));
   }
@@ -1199,7 +1402,12 @@ class DavClient implements OfflineRemote, AppSession {
     var expired = false;
 
     Future<Uint8List> run() async {
-      final req = request = await _http.openUrl(method, uri);
+      final (req, candidate) = await _openWithFailover(
+        method,
+        uri,
+        aborted: () => expired || _closed,
+      );
+      request = req;
       req.done.ignore();
       if (expired) {
         req.abort();
@@ -1207,6 +1415,12 @@ class DavClient implements OfflineRemote, AppSession {
       }
       req.followRedirects = false;
       headers.forEach(req.headers.set);
+      if (headers.containsKey('Origin')) {
+        req.headers.set(
+          'Origin',
+          Uri(scheme: 'https', host: candidate.host, port: candidate.port).origin,
+        );
+      }
       if(employee==null){
         if(method=='POST' && uri.path!=_loginPath && !(signedIn && _appPaths.contains(uri.path))) throw _protocolError;
         if(authorization!=null) req.headers.set(HttpHeaders.authorizationHeader,authorization);
@@ -1220,6 +1434,7 @@ class DavClient implements OfflineRemote, AppSession {
         req.add(body);
       }
       final response = unread = await req.close();
+      _activate(candidate, response.certificate);
       if (response.statusCode != expected && !refusals.contains(response.statusCode)) {
         if (employee != null && response.statusCode == 401) {
           throw const CloudException(CloudErrorKind.forbidden,

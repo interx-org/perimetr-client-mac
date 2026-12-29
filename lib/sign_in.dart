@@ -96,10 +96,25 @@ class NativeSignInBridge implements SignInBridge {
 class SavedServer {
   SavedServer(this.text, this.login) : profile = CloudProfile.parse(text);
 
-  /// Исходный текст connect.json.
+  SavedServer.fromProfile(this.profile, String login)
+    : text = profile.toJsonString(),
+      login = login.trim();
+
+  /// Исходный или обновлённый текст connect.json.
   final String text;
   final CloudProfile profile;
   final String login;
+
+  /// Тот же сервер и сертификат CA, но другой адрес из списка компьютеров.
+  SavedServer withAddress(String ip) =>
+      SavedServer.fromProfile(profile.withAddress(ip), login);
+
+  /// Принимает новый профиль: если CA и порт те же, объединяет известные адреса.
+  SavedServer adoptProfile(CloudProfile next, {String? nextLogin}) {
+    final who = (nextLogin ?? login).trim();
+    if (!profile.sameAuthority(next)) return SavedServer.fromProfile(next, who);
+    return SavedServer.fromProfile(next.mergeAddresses(profile), who);
+  }
 
   /// Вход действует только с тем сервером и логином, для которых получен.
   String get _digest => sha256.convert(utf8.encode('$login\n$text')).toString();

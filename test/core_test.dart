@@ -108,6 +108,64 @@ void main() {
         throwsA(isA<ProfileException>()),
       );
     });
+
+    test('хранит список адресов систем, переключает и объединяет их под тем же CA', () {
+      final single = CloudProfile.parse(profileJson(ip: '10.0.0.5', host: '10.0.0.5'));
+      expect(single.addresses, ['10.0.0.5']);
+
+      final multi = CloudProfile.parse(profileJson(
+        ip: '192.168.1.20',
+        host: '192.168.1.20',
+        officePort: 18444,
+        addresses: ['192.168.1.10', '192.168.1.20', '192.168.1.30', '192.168.1.10'],
+      ));
+      expect(multi.addresses, ['192.168.1.20', '192.168.1.10', '192.168.1.30']);
+
+      final switched = multi.withAddress('192.168.1.30');
+      expect((switched.ip, switched.host), ('192.168.1.30', '192.168.1.30'));
+      expect(switched.addresses, ['192.168.1.30', '192.168.1.20', '192.168.1.10']);
+
+      final added = switched.withAddress('10.0.0.7');
+      expect(added.addresses, ['10.0.0.7', '192.168.1.30', '192.168.1.20', '192.168.1.10']);
+      expect(() => multi.withAddress('8.8.8.8'), throwsA(isA<ProfileException>()));
+
+      final third = CloudProfile.parse(profileJson(
+        ip: '172.16.0.9',
+        host: '172.16.0.9',
+        ca: '  $fakePem  ',
+        addresses: ['172.16.0.9', '192.168.1.10'],
+      ));
+      expect(third.sameAuthority(multi), isTrue);
+      final merged = third.mergeAddresses(multi);
+      expect(merged.ip, '172.16.0.9');
+      expect(merged.officePort, 18444);
+      expect(merged.addresses, ['172.16.0.9', '192.168.1.10', '192.168.1.20', '192.168.1.30']);
+      final reparsed = CloudProfile.parse(merged.toJsonString());
+      expect((reparsed.ip, reparsed.officePort), ('172.16.0.9', 18444));
+      expect(reparsed.addresses, merged.addresses);
+
+      const otherCa = '-----BEGIN CERTIFICATE-----\nBBBB\n-----END CERTIFICATE-----\n';
+      expect(multi.sameAuthority(CloudProfile.parse(
+        profileJson(ip: '192.168.1.20', host: '192.168.1.20', ca: otherCa))), isFalse);
+      expect(multi.sameAuthority(CloudProfile.parse(
+        profileJson(ip: '192.168.1.20', host: '192.168.1.20', port: 19443))), isFalse);
+      expect(multi.sameAuthority(CloudProfile.parse(
+        profileJson(ip: '192.168.1.20', host: '192.168.1.20', officePort: 19444))), isFalse);
+
+      for (final bad in <Object>[
+        '10.0.0.1',
+        <String>[],
+        ['8.8.8.8'],
+        [123],
+        [for (var i = 1; i <= 17; i++) '10.0.0.$i'],
+      ]) {
+        expect(
+          () => CloudProfile.parse(profileJson(ip: '10.0.0.1', host: '10.0.0.1', addresses: bad)),
+          throwsA(isA<ProfileException>()),
+          reason: '$bad',
+        );
+      }
+    });
   });
 
   group('Учётные данные', () {
