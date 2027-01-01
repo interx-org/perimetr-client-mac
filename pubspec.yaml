@@ -1,7 +1,7 @@
 name: perimetr_cloud
 description: "Периметр Облако: программа для компьютера сотрудника"
 publish_to: 'none'
-version: 0.1.1+2
+version: 0.2.0+3
 
 environment:
   sdk: ^3.14.4

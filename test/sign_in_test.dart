@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -29,6 +30,7 @@ void main() {
     late List<Credentials> used;
     late List<(String, String, String)> asked;
     CloudException? refusal;
+    Completer<void>? answer;
 
     setUp(() {
       client = cloud();
@@ -37,6 +39,7 @@ void main() {
       used = [];
       asked = [];
       refusal = null;
+      answer = null;
     });
 
     Finder byKey(String key) => find.byKey(ValueKey(key));
@@ -57,6 +60,7 @@ void main() {
         },
         signIn: (_, {required login, required password, required device}) async {
           asked.add((login, password, device));
+          await answer?.future;
           if (refusal case final error?) throw error;
           return AppCredentials(token, '3');
         },
@@ -127,6 +131,37 @@ void main() {
       expect(used, isEmpty);
       await tap(tester, 'other-server');
       expect(byKey('pick-profile'), findsOneWidget);
+    });
+
+    // На Mac движок Flutter роняет программу, если при включённых средствах доступности
+    // (VoiceOver и подобных) меняется значение отключённого поля.
+    testWidgets('пока идёт вход, значение отключённого поля не меняется', (tester) async {
+      final handle = tester.ensureSemantics();
+      await start(tester);
+      await tap(tester, 'pick-profile');
+      await tester.enterText(byKey('login'), 'anna');
+      await tester.enterText(byKey('password'), 'секрет');
+      await tester.pump();
+      String value() => tester
+          .getSemantics(find.descendant(of: byKey('password'), matching: find.byType(EditableText)))
+          .getSemanticsData()
+          .value;
+      final typed = value();
+      expect(typed, isNotEmpty);
+
+      answer = Completer();
+      refusal = const CloudException(CloudErrorKind.unauthorized, 'Неверный логин или пароль.');
+      await tester.tap(byKey('connect'));
+      await tester.pump();
+      expect(asked, [('anna', 'секрет', 'Рабочий Mac')]);
+      expect(tester.widget<TextFormField>(byKey('password')).enabled, isFalse);
+      expect(value(), typed);
+
+      answer!.complete();
+      await tester.pump();
+      expect(tester.widget<TextFormField>(byKey('password')).enabled, isTrue);
+      expect(value(), isEmpty);
+      handle.dispose();
     });
 
     testWidgets('негодный файл и отмена выбора', (tester) async {

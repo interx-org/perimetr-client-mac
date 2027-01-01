@@ -148,8 +148,11 @@ class _ConnectScreenState extends State<ConnectScreen> {
     if (_busy || !_form.currentState!.validate()) return;
     final server = SavedServer(_server!.text, _login.text.trim());
     final password = _password.text;
-    _password.clear();
-    _run(() => widget.onSignIn(server, password));
+    // Стирается после ответа, вместе с включением поля: на Mac движок Flutter роняет
+    // программу, если при VoiceOver меняется значение отключённого поля.
+    _run(() => widget.onSignIn(server, password)).then((_) {
+      if (mounted) _password.clear();
+    });
   }
 
   @override
