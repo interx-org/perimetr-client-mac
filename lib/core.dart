@@ -11,6 +11,7 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 import 'package:xml/xml.dart';
 import 'history.dart';
+import 'search.dart';
 import 'offline_remote.dart';
 
 /// Предел только для работы в памяти: автономные папки и просмотр.
@@ -748,6 +749,7 @@ const _employeePaths = {'/drive/docs', '/drive/versions', '/drive/rollback'};
 /// Адреса программы. Файлы идут с тем же входом через /dav.
 const _appPaths = {
   '/app/logout', '/app/docs', '/app/page', '/app/versions', '/app/rollback', //
+  '/app/search',
 };
 const _loginPath = '/app/login';
 
@@ -770,6 +772,10 @@ abstract interface class AppSession implements CloudClient {
 
   /// Отзывает вход на сервере. Другие компьютеры продолжают работать.
   Future<void> signOut();
+
+  /// Ищет по именам и по тексту документов во всём, что видно сотруднику.
+  /// Бросает notFound, если сервер так ещё не умеет.
+  Future<SearchResults> search(String query, {int page = 1});
 }
 
 /// Меняет пароль на вход этого компьютера. Пароль нигде не сохраняется.
@@ -1358,6 +1364,16 @@ class DavClient implements OfflineRemote, AppSession {
         status = response.statusCode;
       });
     return (status, bytes);
+  }
+
+  @override
+  Future<SearchResults> search(String query, {int page = 1}) async {
+    if (!signedIn) throw _protocolError;
+    final bytes = await _post('search', {'q': clipQuery(query), if (page > 1) 'page': page},
+      limit: 1048576, check: (response) {
+        if (response.headers.contentType?.mimeType != 'application/json') throw _protocolError;
+      });
+    return parseSearch(bytes, page: page);
   }
 
   @override

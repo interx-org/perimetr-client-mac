@@ -13,6 +13,8 @@ import 'core.dart';
 import 'files_bridge.dart';
 import 'history.dart';
 import 'history_dialog.dart';
+import 'search.dart';
+import 'search_panel.dart';
 import 'upload.dart';
 import 'upload_panel.dart';
 
@@ -848,7 +850,7 @@ class _DriveScreenState extends State<DriveScreen> {
           controller: _search,
           onChanged: (_) => setState(() {}),
           decoration: InputDecoration(
-            hintText: 'Поиск в этой папке',
+            hintText: _wide ? 'Поиск по именам и тексту файлов' : 'Поиск в этой папке',
             prefixIcon: const Icon(Icons.search, size: 20),
             suffixIcon: _search.text.isEmpty
                 ? null
@@ -895,7 +897,44 @@ class _DriveScreenState extends State<DriveScreen> {
     ],
   );
 
+  /// Искать во всём облаке, а не среди имён открытой папки.
+  bool _everywhere = true;
+
+  /// Прежний сервер ищет только по именам, и только в браузере.
+  bool _oldServer = false;
+
+  bool get _wide => _app != null && _everywhere && !_oldServer;
+
+  void _leaveSearch(List<String> folder) {
+    _search.clear();
+    unawaited(_load(folder));
+  }
+
+  /// Файл открывается из своей папки: там видно, где он лежит и что с ним делать.
+  Future<void> _openFound(SearchHit hit) async {
+    if (hit.isFolder) return _leaveSearch(hit.path);
+    _search.clear();
+    await _load(hit.folder);
+    final listing = _listing;
+    if (!mounted || listing == null) return;
+    for (final entry in listing.entries) {
+      if (!entry.isFolder && entry.name == hit.name) return _open(entry);
+    }
+    setState(() => _notice = ('Файла «${hit.name}» здесь уже нет: его переместили или удалили.', true));
+  }
+
   Widget _content() {
+    if (_wide && _search.text.trim().isNotEmpty) {
+      return SearchPanel(
+        query: _search.text.trim(),
+        search: (query, page) => _app!.search(query, page: page),
+        onOpen: _openFound,
+        onFolder: _leaveSearch,
+        onHere: () => setState(() => _everywhere = false),
+        onRevoked: widget.onRevoked,
+        onUnknown: () => setState(() => _oldServer = true),
+      );
+    }
     if (_loadError case final error?) {
       return _Message(
         icon: Icons.cloud_off_outlined,
@@ -920,6 +959,23 @@ class _DriveScreenState extends State<DriveScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (query.isNotEmpty && _app != null && !_wide)
+          Align(
+            alignment: Alignment.centerRight,
+            child: _oldServer
+                ? const Padding(
+                    padding: EdgeInsets.only(bottom: 8),
+                    child: Text(
+                      'Показаны имена из этой папки. Чтобы искать по тексту файлов, обновите сервер.',
+                      style: TextStyle(color: Brand.muted, fontSize: 13),
+                    ),
+                  )
+                : TextButton(
+                    key: const ValueKey('search-everywhere'),
+                    onPressed: () => setState(() => _everywhere = true),
+                    child: const Text('Искать во всём облаке'),
+                  ),
+          ),
         if (listing.skipped > 0) ...[
           Notice(
             'Скрыто объектов с недопустимым путём: ${listing.skipped}.',

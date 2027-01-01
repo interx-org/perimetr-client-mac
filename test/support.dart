@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:perimetr_cloud/core.dart';
 import 'package:perimetr_cloud/files_bridge.dart';
 import 'package:perimetr_cloud/history.dart';
+import 'package:perimetr_cloud/search.dart';
 import 'package:perimetr_cloud/sign_in.dart';
 
 const deviceId = '0123456789abcdef0123456789abcdef';
@@ -145,6 +146,18 @@ class FakeAppClient extends FakeClient implements AppSession {
     if (failure case final error?) throw error;
     pages.add(entry.etag);
     return {'title': entry.name, 'page': deviceId};
+  }
+
+  /// Ответы на поиск по запросу и странице, и что спрашивали.
+  final found = <(String, int), SearchResults>{};
+  final searches = <(String, int)>[];
+  CloudException? searchFailure;
+
+  @override
+  Future<SearchResults> search(String query, {int page = 1}) async {
+    searches.add((query, page));
+    if (searchFailure case final error?) throw error;
+    return found[(query, page)] ?? const SearchResults(total: 0, waiting: 0, items: []);
   }
 
   @override

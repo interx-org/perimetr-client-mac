@@ -536,6 +536,12 @@ void main() {
       expect(jsonDecode(seen.first.$5),
         {'id': _tag.substring(1, 33), 'source': 1, 'expected': 3, 'confirmed': true});
 
+      reply = {'total': 1, 'waiting': 0, 'items': [{'id': deviceId, 'kind': 'file', 'name': 'а.docx',
+        'version': 1, 'path': ['П', 'а.docx'], 'state': 'done', 'snippet': <Object>[]}]};
+      expect((await client.search(' договор ', page: 2)).items.single.path, ['П', 'а.docx']);
+      expect((seen.last.$1, seen.last.$2, seen.last.$3), ('POST /app/search', 'Bearer $token', null));
+      expect(jsonDecode(seen.last.$5), {'q': 'договор', 'page': 2});
+
       status = 401;
       await expectLater(client.history(entry), fails(CloudErrorKind.unauthorized, ''));
       await expectLater(client.check(), fails(CloudErrorKind.unauthorized, ''));
